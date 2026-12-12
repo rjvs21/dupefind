@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.9", "3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e .
+      - run: python -m unittest discover -s tests -v
+
+  installers:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install and run (macOS/Linux)
+        if: runner.os != 'Windows'
+        run: |
+          sh install.sh
+          "$HOME/.local/bin/dupefind" --version
+          mkdir "$RUNNER_TEMP/scan" && cd "$RUNNER_TEMP/scan"
+          echo hi > a.txt && echo hi > b.txt
+          "$HOME/.local/bin/dupefind" --yes --delete
+          "$HOME/.local/bin/dupefind" --logs | grep -qE "TRASH|MOVE"
+          [ "$(ls | wc -l | tr -d ' ')" = "1" ]
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            "$HOME/.local/bin/dupefind" --undo
+            [ "$(ls | wc -l | tr -d ' ')" = "2" ]
+          fi
+          sh "$GITHUB_WORKSPACE/install.sh" --uninstall
+          test ! -e "$HOME/.local/bin/dupefind"
+      - name: Install and run (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmd /c install.bat
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "$env:LOCALAPPDATA\dupefind\bin\dupefind.cmd" --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\scan" | Out-Null
+          Set-Location "$env:RUNNER_TEMP\scan"
+          "hi" | Set-Content a.txt
+          "hi" | Set-Content b.txt
+          & "$env:LOCALAPPDATA\dupefind\bin\dupefind.cmd" --yes --delete
+          $logs = & "$env:LOCALAPPDATA\dupefind\bin\dupefind.cmd" --logs
+          if (-not ($logs -match "TRASH|MOVE")) { exit 1 }
+          if ((Get-ChildItem).Count -ne 1) { exit 1 }

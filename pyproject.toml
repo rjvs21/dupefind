@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dupefind"
+version = "1.2.0"
+description = "Find and optionally delete duplicate files by content. Zero dependencies."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Environment :: Console",
+    "Topic :: System :: Filesystems",
+]
+
+[project.urls]
+Homepage = "https://github.com/rjvs21/dupefind"
+Issues = "https://github.com/rjvs21/dupefind/issues"
+
+[project.scripts]
+dupefind = "dupefind.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
