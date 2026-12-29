@@ -29,7 +29,7 @@ Run 'dupefind --delete' to move the extra copies to the Trash.
 
 By default `dupefind` **only reads files**. Nothing is touched unless you run
 it with `--delete` and confirm, and even then files go to the **Trash**, not
-into oblivion.
+permanently deleted.
 
 ---
 
