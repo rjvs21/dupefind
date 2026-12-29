@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1 - 2026-12-29
+
+- Fixed `--delete` on macOS: the Trash helper crashed after the first file of a batch, so that file was moved to the Trash but reported as "No files were moved" and `--undo` could not restore it. Moved files are now always recorded.
+
 ## 1.3.0 - 2026-12-29
 
 - New `--folders` option finds whole folders that are copies of each other, at any depth, including a folder with a copy of itself nested inside. It only reports them; it can't be combined with `--delete`.
