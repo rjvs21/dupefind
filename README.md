@@ -3,9 +3,10 @@
 [![CI](https://github.com/rjvs21/dupefind/actions/workflows/ci.yml/badge.svg)](https://github.com/rjvs21/dupefind/actions/workflows/ci.yml)
 
 Find duplicate files on your computer, see how much space they waste, and
-(optionally) move the extra copies to the Trash. You can scan as many folders
-as you like at once, and undo a deletion with one command. Works on macOS,
-Windows and Linux. No dependencies beyond Python.
+(optionally) move the extra copies to the Trash. It can also find whole folders
+that are copies of each other. You can scan as many folders as you like at
+once, and undo a deletion with one command. Works on macOS, Windows and Linux.
+No dependencies beyond Python.
 
 ```
 $ dupefind ~/Photos ~/Backups
@@ -28,8 +29,8 @@ Run 'dupefind --delete' to move the extra copies to the Trash.
 ```
 
 By default `dupefind` **only reads files**. Nothing is touched unless you run
-it with `--delete` and confirm, and even then files go to the **Trash**, not
-permanently deleted.
+it with `--delete` and confirm, and even then files are moved to the
+**Trash**, not permanently deleted.
 
 ---
 
@@ -136,6 +137,19 @@ The summary shows what was found in each folder and how many groups have
 copies in more than one folder. Folders that overlap (for example `.` and
 `./sub`) are fine: each file is counted once.
 
+Handy options:
+
+```bash
+dupefind -m 1M                  # ignore files smaller than 1 MB
+dupefind -x .git -x node_modules  # skip folders by name
+dupefind -x "*.tmp"             # skip files by pattern (quote the *)
+dupefind --folders              # find duplicate folders instead of files (see below)
+dupefind --json > dupes.json    # machine-readable output (includes the summary)
+dupefind --check                # exit code 1 if duplicates exist (for scripts and CI)
+dupefind --logs                 # show recent activity: every scan, deletion and undo
+dupefind help                   # show every option with examples
+```
+
 ### Find duplicate folders
 
 ```bash
@@ -160,18 +174,6 @@ Group 2: 2 identical folders, 12 files, 3.0 MB each (3.0 MB wasted)
 - One extra or unreadable file makes folders different. If system files get in the way, skip them: `-x .DS_Store -x Thumbs.db`.
 - `-m` applies to a folder's total size here, so small files are still compared.
 - It works with several folders, `--json` and `--check`. It only reports: it can't be combined with `--delete`. **Before removing a folder marked "has a copy of itself nested inside", remember that the other copy is in it.**
-
-Handy options:
-
-```bash
-dupefind -m 1M                  # ignore files smaller than 1 MB
-dupefind -x .git -x node_modules  # skip folders by name
-dupefind -x "*.tmp"             # skip files by pattern (quote the *)
-dupefind --json > dupes.json    # machine-readable output (includes the summary)
-dupefind --check                # exit code 1 if duplicates exist (for scripts and CI)
-dupefind --logs                 # show recent activity: every scan, deletion and undo
-dupefind help                   # show every option with examples
-```
 
 ### The summary
 
@@ -236,7 +238,7 @@ Summary
 
 | System | Destination | How `--undo` works |
 | --- | --- | --- |
-| **macOS** | The Finder Trash (using Apple's own file API) | Automatic. If macOS blocks access to the Trash, dupefind tells you which files to restore with Finder's **File > Put Back** |
+| **macOS** | The Finder Trash (using Apple's own file API) | Automatic. If macOS blocks access to the Trash, or a file can't be found there, dupefind tells you which files to restore with Finder's **File > Put Back** |
 | **Windows** | The Recycle Bin | Restore from the Recycle Bin (right-click > Restore). `--undo` tells you which files |
 | **Linux** | The standard freedesktop Trash, including a separate Trash on other drives | Automatic |
 
@@ -271,7 +273,7 @@ dupefind --logs --lines 0    # the whole log
 ```
 Log file: /Users/you/.local/state/dupefind/dupefind.log
 
-2026-12-09 14:05:40  RUN       dupefind 1.2.0 /Users/you/Photos /Users/you/Backups --delete
+2026-12-09 14:05:40  RUN       dupefind 1.3.1 /Users/you/Photos /Users/you/Backups --delete
 2026-12-09 14:05:41  SCAN      /Users/you/Photos, /Users/you/Backups | 2,184 files checked | 12 duplicate group(s), 412.0 MB reclaimable
 2026-12-09 14:05:41  PLAN      keep=first | mode=trash | 22 files, about 412.0 MB
 2026-12-09 14:05:42  TRASH     /Users/you/Backups/IMG_0042.jpg | identical to kept /Users/you/Photos/IMG_0042.jpg | 4.2 MB | sha256:9f86d081884c | -> /Users/you/.Trash/IMG_0042.jpg
@@ -290,7 +292,7 @@ Log file: /Users/you/.local/state/dupefind/dupefind.log
 | Option | Description |
 | --- | --- |
 | `paths` | Folders to scan, as many as you like (default: the current folder) |
-| `-m`, `--min-size SIZE` | Ignore files smaller than `SIZE` (`10k`, `5M`, `1.5G`; default 1 byte) |
+| `-m`, `--min-size SIZE` | Ignore files smaller than `SIZE` (`10k`, `5M`, `1.5G`; default 1 byte). With `--folders`: a folder's total size |
 | `-x`, `--exclude PATTERN` | Skip files/folders matching a glob. Repeatable |
 | `-f`, `--folders` | Find duplicate folders instead of files, at any depth (report only) |
 | `-d`, `--delete` | Move extra copies to the Trash, keeping one per group (asks first) |
@@ -360,6 +362,9 @@ Click **More info**, then **Run anyway**. The script is plain text you can read 
 
 **Mac: "macOS blocked access to the Trash" when undoing**
 macOS protects the Trash folder. Open the Trash in Finder, select the files named in the message and choose **File > Put Back**.
+
+**Mac: `--delete` said "No files were moved", but a file is gone**
+This was a bug in versions before 1.3.1. The file is most likely in the Trash, but `--undo` doesn't know about it: open the Trash in Finder, select it and choose **File > Put Back**. Then [update](#update) dupefind.
 
 **"could not remove ... " or files went to the recovery folder instead of the Trash**
 The Trash wasn't usable for that file (for example a drive with no Trash, or no permission). The summary and `dupefind --logs` show where the file went, and `dupefind --undo` still works. If a file couldn't be moved anywhere, it was left untouched.
