@@ -296,8 +296,11 @@ class RobustnessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = os.fsencode(tmp)
             for name in (b"caf\xe9.txt", b"plain.txt"):
-                with open(os.path.join(root, name), "wb") as fh:
-                    fh.write(b"same")
+                try:
+                    with open(os.path.join(root, name), "wb") as fh:
+                        fh.write(b"same")
+                except OSError:
+                    self.skipTest("this file system only allows valid UTF-8 names")  # macOS
             raw = io.BytesIO()
             out = io.TextIOWrapper(raw, encoding="utf-8", errors="strict")
             with mock.patch("sys.stdout", out):
@@ -369,7 +372,7 @@ class LogTests(unittest.TestCase):
         code, out, _ = self.run_main("--logs")
         self.assertEqual(code, 0)
         self.assertIn(str(self.logfile), out)
-        self.assertIn("TRASH", out)
+        self.assertRegex(out, "  (TRASH|MOVE) ")  # MOVE where the tests use the recovery folder
         self.assertIn("DONE", out)
 
     def test_logs_command_with_no_log_yet(self):
@@ -409,11 +412,19 @@ class LogTests(unittest.TestCase):
         blocker = Path(self._tmp.name) / "blocker"
         blocker.write_text("i am a file, not a folder")
         write(self.root, "a", b"same")
-        write(self.root, "b", b"same")
+        b = write(self.root, "b", b"same")
         with mock.patch.dict(os.environ, {"DUPEFIND_LOG_FILE": str(blocker / "sub" / "x.log")}):
-            code, out, _ = self.run_main(self.root, "--delete", "--yes")
-        self.assertEqual(code, 0)
-        self.assertIn("Moved 1 file to the", out)
+            self.assertEqual(self.run_main(self.root)[0], 0)
+            code, out, err = self.run_main(self.root, "--delete", "--yes")
+        if dupetrash.backend_name() == "recovery":
+            # The recovery folder lives next to the log, so it is unusable too:
+            # the file must stay where it is and be reported.
+            self.assertEqual(code, 1)
+            self.assertTrue(b.exists())
+            self.assertIn("could not remove", err)
+        else:
+            self.assertEqual(code, 0)
+            self.assertIn("Moved 1 file to the", out)
 
     def test_log_rotates_when_large(self):
         self.logfile.write_text("old entry\n" * 50, encoding="utf-8")
@@ -867,7 +878,7 @@ class SystemBackendLogicTests(TrashTestBase):
     def test_macos_error_falls_back_to_recovery_without_deleting(self):
         a, b = self.make_pair()
         reply = subprocess.CompletedProcess([], 0, stdout="ERR\toperation not permitted\n", stderr="")
-        with self.remover("macos"), mock.patch.dict(os.environ, {"HOME": str(self.root / "nohome")}), \
+        with self.remover("macos"), mock.patch.dict(os.environ, {"HOME": str(self.root / "nohome"), "USERPROFILE": str(self.root / "nohome")}), \
                 mock.patch.object(dupetrash.subprocess, "run", return_value=reply):
             outcomes = list(dupetrash.TrashRemover().remove([b]))
         self.assertTrue(outcomes[0].ok)
@@ -877,14 +888,14 @@ class SystemBackendLogicTests(TrashTestBase):
     def test_macos_unreadable_reply_is_not_trusted(self):
         a, b = self.make_pair()
         reply = subprocess.CompletedProcess([], 0, stdout="something unexpected\n", stderr="")
-        with self.remover("macos"), mock.patch.dict(os.environ, {"HOME": str(self.root / "nohome")}), \
+        with self.remover("macos"), mock.patch.dict(os.environ, {"HOME": str(self.root / "nohome"), "USERPROFILE": str(self.root / "nohome")}), \
                 mock.patch.object(dupetrash.subprocess, "run", return_value=reply):
             outcomes = list(dupetrash.TrashRemover().remove([b]))
         self.assertEqual(outcomes[0].kind, "recovery")
 
     def test_macos_osascript_missing_falls_back(self):
         a, b = self.make_pair()
-        with self.remover("macos"), mock.patch.dict(os.environ, {"HOME": str(self.root / "nohome")}), \
+        with self.remover("macos"), mock.patch.dict(os.environ, {"HOME": str(self.root / "nohome"), "USERPROFILE": str(self.root / "nohome")}), \
                 mock.patch.object(dupetrash.subprocess, "run", side_effect=FileNotFoundError("osascript")):
             outcomes = list(dupetrash.TrashRemover().remove([b]))
         self.assertEqual(outcomes[0].kind, "recovery")
@@ -902,11 +913,47 @@ class SystemBackendLogicTests(TrashTestBase):
         home = Path(self._tmp.name) / "home"
         (home / ".Trash").mkdir(parents=True)
         reply = subprocess.CompletedProcess([], 1, stdout="", stderr="no")
-        with self.remover("macos"), mock.patch.dict(os.environ, {"HOME": str(home)}), \
+        with self.remover("macos"), mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}), \
                 mock.patch.object(dupetrash.subprocess, "run", return_value=reply):
             outcomes = list(dupetrash.TrashRemover().remove([b]))
         self.assertEqual(outcomes[0].kind, "macos-trash")
         self.assertEqual((home / ".Trash" / "b").read_bytes(), b"same")
+
+    def test_macos_moved_file_is_recorded_even_if_the_reply_is_lost(self):
+        home = Path(self._tmp.name) / "home"
+        (home / ".Trash").mkdir(parents=True)
+        for reply in ("", "ERR\tunknown error\n"):
+            with self.subTest(reply=reply):
+                a, b = self.make_pair()
+                trashed = home / ".Trash" / "b 12.34.56"
+
+                def fake_run(cmd, **kwargs):
+                    os.rename(cmd[5], trashed)
+                    return subprocess.CompletedProcess(cmd, -11, stdout=reply, stderr="")
+
+                with self.remover("macos"), \
+                        mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}), \
+                        mock.patch.object(dupetrash.subprocess, "run", side_effect=fake_run):
+                    code, out, _ = self.run_main(self.root, "--delete", "--yes")
+                    self.assertEqual(code, 0)
+                    self.assertIn("Moved 1 file to the Trash", out)
+                    self.assertFalse(b.exists())
+                    self.assertEqual(self.run_main("--undo")[0], 0)
+                self.assertEqual(b.read_bytes(), b"same")
+
+    def test_macos_moved_file_that_cannot_be_located_needs_put_back(self):
+        a, b = self.make_pair()
+        with self.remover("macos"), \
+                mock.patch.object(dupetrash.subprocess, "run", side_effect=lambda cmd, **kw: os.remove(cmd[5]) or
+                                  subprocess.CompletedProcess(cmd, -11, stdout="", stderr="")):
+            outcome, = dupetrash.TrashRemover().remove([b])
+        self.assertEqual((outcome.ok, outcome.kind, outcome.location), (True, "macos-trash", ""))
+
+    def test_macos_file_that_had_already_vanished(self):
+        reply = subprocess.CompletedProcess([], 0, stdout="ERR\tno such file\n", stderr="")
+        with self.remover("macos"), mock.patch.object(dupetrash.subprocess, "run", return_value=reply):
+            outcome, = dupetrash.TrashRemover().remove([self.root / "missing"])
+        self.assertEqual(outcome.kind, "gone")
 
     def test_windows_results_are_matched_by_position(self):
         a, b = self.make_pair()

@@ -251,19 +251,54 @@ def _macos_manual(path: Path) -> Outcome:
         return Outcome(False, message=str(exc))
 
 
+def _file_id(path: str):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
+def _find_in_macos_trash(original: str, file_id: tuple) -> str:
+    """Locate a file that was just moved to the Trash. Returns "" if it can't be found."""
+    try:
+        folders = [Path.home() / ".Trash"]
+    except RuntimeError:
+        folders = []
+    if hasattr(os, "getuid"):  # other drives have their own Trash
+        folders.append(_mount_point(Path(original)) / ".Trashes" / str(os.getuid()))
+    for folder in folders:
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if entry.inode() == file_id[1] and _file_id(entry.path) == file_id:
+                        return entry.path
+        except OSError:  # no such folder, or macOS doesn't let us look inside
+            continue
+    return ""
+
+
 def _trash_macos(paths: Sequence[Path]) -> Iterator[Outcome]:
     absolute = [os.path.abspath(p) for p in paths]
     for start in range(0, len(absolute), 40):
         chunk = absolute[start:start + 40]
+        before = [_file_id(p) for p in chunk]
         results = _run_jxa(chunk)
         for i, original in enumerate(chunk):
+            if before[i] is None:
+                yield Outcome(True, "gone")
+                continue
+            if not os.path.lexists(original):
+                # It was moved, even if the reply was lost or claims otherwise.
+                # Without a location, --undo explains how to use Put Back.
+                where = results[i][1] if results is not None and results[i][0] else ""
+                yield Outcome(True, "macos-trash", where or _find_in_macos_trash(original, before[i]))
+                continue
             if results is None:
                 yield _macos_manual(Path(original))
                 continue
             ok, text = results[i]
-            if ok and not os.path.lexists(original):
-                yield Outcome(True, "macos-trash", text)
-            elif ok:
+            if ok:
                 yield Outcome(False, message="the Trash reported success but the file is still there")
             else:
                 manual = _macos_manual(Path(original))
