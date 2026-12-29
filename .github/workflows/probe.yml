@@ -22,6 +22,12 @@ jobs:
                   p = os.path.abspath(f"probe{n}-{i}.txt"); open(p, "w").write("x"); paths.append(p)
               r = subprocess.run(["osascript", "-l", "JavaScript", "-e", trash._JXA] + paths, capture_output=True, text=True)
               print(n, r.returncode, repr(r.stdout), repr(r.stderr), [os.path.exists(p) for p in paths])
+          r = subprocess.run(["osascript", "-l", "JavaScript", "-e", trash._JXA, "/nonexistent/x"], capture_output=True, text=True)
+          print("1 missing", r.returncode, repr(r.stdout), repr(r.stderr))
+          ps = []
+          for n in "ab":
+              p = os.path.abspath(f"real-{n}.txt"); open(p, "w").write(n); ps.append(p)
+          print("1 real", list(trash._trash_macos(ps)))
           try:
               print("trash listing", os.listdir(os.path.expanduser("~/.Trash")))
           except OSError as e:
