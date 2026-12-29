@@ -198,19 +198,11 @@ function run(argv) {
   var fm = $.NSFileManager.defaultManager;
   var lines = [];
   for (var i = 0; i < argv.length; i++) {
-    var res = Ref();
-    var err = Ref();
+    // No result or error pointers: reading them back crashes osascript on
+    // current macOS, after the file has already been moved.
     var url = $.NSURL.fileURLWithPath(argv[i]);
-    var ok = fm.trashItemAtURLResultingItemURLError(url, res, err);
-    if (ok) {
-      var where = "";
-      try { where = ObjC.unwrap(res[0].path); } catch (e) {}
-      lines.push("OK\t" + where);
-    } else {
-      var why = "unknown error";
-      try { why = ObjC.unwrap(err[0].localizedDescription); } catch (e) {}
-      lines.push("ERR\t" + why);
-    }
+    var ok = fm.trashItemAtURLResultingItemURLError(url, null, null);
+    lines.push(ok ? "OK\t" : "ERR\tmacOS could not move it to the Trash");
   }
   return lines.join("\n");
 }
