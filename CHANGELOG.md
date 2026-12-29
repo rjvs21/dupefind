@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0 - 2026-12-29
+
+- New `--folders` option finds whole folders that are copies of each other, at any depth, including a folder with a copy of itself nested inside. It only reports them; it can't be combined with `--delete`.
+
 ## 1.2.0 - 2026-12-09
 
 - `--delete` now moves files to the Trash (Recycle Bin on Windows) instead of deleting them. Use `--permanent` for the old behaviour.

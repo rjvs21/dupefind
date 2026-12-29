@@ -136,6 +136,31 @@ The summary shows what was found in each folder and how many groups have
 copies in more than one folder. Folders that overlap (for example `.` and
 `./sub`) are fine: each file is counted once.
 
+### Find duplicate folders
+
+```bash
+dupefind --folders ~/Documents
+```
+
+Reports whole folders that are copies of each other, even when one sits at the
+top and the other is buried deep down:
+
+```
+Group 1: 2 identical folders, 214 files, 1.1 GB each (1.1 GB wasted)
+  Documents/Photos/
+  Documents/old/backup/Photos/
+
+Group 2: 2 identical folders, 12 files, 3.0 MB each (3.0 MB wasted)
+  Documents/Taxes/  (has a copy of itself nested inside)
+  Documents/Taxes/Taxes/
+```
+
+- Folders match when **everything** inside matches: the same names, subfolders and file contents. The folders' own names can differ.
+- The shallowest copy is listed first. Subfolders of a reported copy aren't listed again.
+- One extra or unreadable file makes folders different. If system files get in the way, skip them: `-x .DS_Store -x Thumbs.db`.
+- `-m` applies to a folder's total size here, so small files are still compared.
+- It works with several folders, `--json` and `--check`. It only reports: it can't be combined with `--delete`. **Before removing a folder marked "has a copy of itself nested inside", remember that the other copy is in it.**
+
 Handy options:
 
 ```bash
@@ -267,6 +292,7 @@ Log file: /Users/you/.local/state/dupefind/dupefind.log
 | `paths` | Folders to scan, as many as you like (default: the current folder) |
 | `-m`, `--min-size SIZE` | Ignore files smaller than `SIZE` (`10k`, `5M`, `1.5G`; default 1 byte) |
 | `-x`, `--exclude PATTERN` | Skip files/folders matching a glob. Repeatable |
+| `-f`, `--folders` | Find duplicate folders instead of files, at any depth (report only) |
 | `-d`, `--delete` | Move extra copies to the Trash, keeping one per group (asks first) |
 | `-k`, `--keep RULE` | With `--delete`: `first` (default), `oldest` or `newest` |
 | `-y`, `--yes` | With `--delete`: skip the confirmation prompt |

@@ -12,6 +12,7 @@ from collections import Counter
 
 from . import __version__
 from .core import PermanentRemover, ScanStats, delete_duplicates, find_duplicates, plan_deletions
+from .folders import find_duplicate_folders
 from .journal import Journal
 from .log import RunLog, log_path, read_tail
 from .trash import KIND_LABELS, TrashRemover, destination_label, protected_dirs, recovery_dir, restore_item
@@ -26,6 +27,7 @@ examples:
   dupefind ~/Photos ~/Backups       scan several folders together (finds copies across them)
   dupefind ~/Documents -m 1M        ignore files smaller than 1 MB
   dupefind -x .git -x '*.tmp'       skip matching files and folders
+  dupefind --folders                find whole folders that are copies, at any depth
   dupefind --delete                 review, then move extra copies to the Trash (asks first)
   dupefind --delete --keep newest   keep the newest copy in each group
   dupefind --delete --permanent     delete for good instead (no Trash, no undo)
@@ -37,6 +39,10 @@ examples:
 
 Every scan ends with a summary: folders scanned, files checked, duplicate
 groups, space you could reclaim, and how many groups span more than one folder.
+
+--folders compares whole folders instead of single files. Two folders match when
+all names and contents inside them match, even if one is at the top and the
+other is buried deep down, or nested inside the first. It only reports them.
 
 Without --delete, dupefind only reads files and never changes anything.
 --delete moves files to the Trash (the Recycle Bin on Windows) instead of
@@ -90,6 +96,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="skip files/folders matching this glob (repeatable), e.g. -x .git -x '*.tmp'",
     )
     parser.add_argument(
+        "-f", "--folders", action="store_true",
+        help="find duplicate folders instead of files, however deeply nested (report only); "
+             "--min-size then applies to a folder's total size",
+    )
+    parser.add_argument(
         "-d", "--delete", action="store_true",
         help="move extra copies to the Trash, keeping one file per group (shows a plan and asks first)",
     )
@@ -128,7 +139,7 @@ def _print_rows(title: str, rows: list) -> None:
         print(f"  {label:<{width}}  {value}" if label else f"  {'':<{width}}  {value}")
 
 
-def _scan_summary_rows(groups: list, stats: ScanStats, wasted: int) -> list:
+def _scan_summary_rows(groups: list, stats: ScanStats, wasted: int, folders: bool = False) -> list:
     extra = sum(len(g.paths) - 1 for g in groups)
     rows = []
     if len(stats.roots) == 1:
@@ -143,13 +154,26 @@ def _scan_summary_rows(groups: list, stats: ScanStats, wasted: int) -> list:
             ))
     rows.append(("Files checked", f"{stats.files:,} ({format_size(stats.bytes)})"))
     copies = "extra copy" if extra == 1 else "extra copies"
-    rows.append(("Duplicate groups", f"{len(groups):,} ({extra:,} {copies})"))
+    rows.append(("Duplicate folders" if folders else "Duplicate groups", (f"{_n(len(groups), 'group')} ({extra:,} {copies})" if folders
+                                                 else f"{len(groups):,} ({extra:,} {copies})")))
     rows.append(("Space reclaimable", format_size(wasted)))
     if len(stats.roots) > 1:
         n = stats.cross_folder_groups
         rows.append(("Across folders", f"{n:,} of those {'group has' if n == 1 else 'groups have'} copies in more than one folder"))
     rows.append(("Time", f"{stats.seconds:.1f} s"))
     return rows
+
+
+def _print_folder_groups(groups: list) -> None:
+    for i, group in enumerate(groups, 1):
+        print(
+            f"Group {i}: {len(group.paths)} identical folders, {_n(group.files, 'file')}, "
+            f"{format_size(group.size)} each ({format_size(group.wasted)} wasted)"
+        )
+        for path in group.paths:
+            note = "  (has a copy of itself nested inside)" if path in group.outer else ""
+            print(f"  {path}{os.sep if path.name else ''}{note}")
+        print()
 
 
 def _show_logs(count: int) -> int:
@@ -342,7 +366,7 @@ def _main(argv: list) -> int:
         clashes = [
             name for name, used in (
                 ("--logs", args.logs and args.undo), ("folders to scan", bool(args.paths)), ("--delete", args.delete),
-                ("--json", args.json), ("--check", args.check), ("--keep", bool(args.keep)),
+                ("--folders", args.folders), ("--json", args.json), ("--check", args.check), ("--keep", bool(args.keep)),
                 ("--yes", args.yes), ("--permanent", args.permanent),
             ) if used
         ]
@@ -360,6 +384,8 @@ def _main(argv: list) -> int:
             log.close()
     if args.lines is not None:
         parser.error("--lines only works together with --logs")
+    if args.folders and args.delete:
+        parser.error("--folders only reports duplicate folders, it can't be combined with --delete")
     if args.delete and (args.json or args.check):
         parser.error("--delete cannot be combined with --json or --check")
     if not args.delete and (args.keep or args.yes or args.permanent):
@@ -374,23 +400,25 @@ def _main(argv: list) -> int:
     log.write("RUN", f"dupefind {__version__} {shlex.join(argv)}".rstrip())
     try:
         stats = ScanStats()
-        groups = find_duplicates(
+        find = find_duplicate_folders if args.folders else find_duplicates
+        groups = find(
             paths, exclude=args.exclude, min_size=args.min_size, stats=stats, skip_dirs=protected_dirs(),
         )
         wasted = sum(g.wasted for g in groups)
         log.write("SCAN", f"{', '.join(paths)} | {_n(stats.files, 'file')} checked | "
-                          f"{len(groups)} duplicate group(s), {format_size(wasted)} reclaimable")
+                          f"{len(groups)} duplicate {'folder ' if args.folders else ''}group(s), {format_size(wasted)} reclaimable")
 
         if args.delete:
             return _run_delete(
                 groups, args.keep or "first", args.yes, args.permanent, log, Journal(), shlex.join(argv),
             )
 
-        rows = _scan_summary_rows(groups, stats, wasted)
+        rows = _scan_summary_rows(groups, stats, wasted, args.folders)
         if args.json:
             payload = {
                 "groups": [
-                    {"size": g.size, "wasted": g.wasted, "paths": [str(p) for p in g.paths]}
+                    {"size": g.size, "wasted": g.wasted, "paths": [str(p) for p in g.paths],
+                     **({"files": g.files, "contains_nested_copy": [str(p) for p in g.outer]} if args.folders else {})}
                     for g in groups
                 ],
                 "total_wasted": wasted,
@@ -409,7 +437,9 @@ def _main(argv: list) -> int:
             print()
         else:
             if not groups:
-                print("No duplicates found.")
+                print("No duplicate folders found." if args.folders else "No duplicates found.")
+            elif args.folders:
+                _print_folder_groups(groups)
             else:
                 for i, group in enumerate(groups, 1):
                     print(
@@ -420,7 +450,7 @@ def _main(argv: list) -> int:
                         print(f"  {path}")
                     print()
             _print_rows("Summary", rows)
-            if groups:
+            if groups and not args.folders:
                 print()
                 print("Run 'dupefind --delete' to move the extra copies to the Trash.")
 

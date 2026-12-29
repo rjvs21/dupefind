@@ -13,6 +13,7 @@ from dupefind import log as dupelog
 from dupefind import trash as dupetrash
 from dupefind.cli import format_size, main, parse_size
 from dupefind.core import delete_duplicates, find_duplicates, plan_deletions
+from dupefind.folders import find_duplicate_folders
 
 
 _LOG_DIR = None
@@ -713,6 +714,130 @@ class SummaryTests(TrashTestBase):
         write(self.root / "sub", "b", b"same")
         _, out, _ = self.run_main(self.root, self.root / "sub")
         self.assertIn("Files checked      2", out)
+
+
+class FolderTests(TrashTestBase):
+    def tree(self, *folders, files=(("a.txt", b"alpha"), ("sub/b.txt", b"beta"))):
+        for folder in folders:
+            for name, data in files:
+                write(self.root / folder, name, data)
+
+    def find(self, *roots, **kwargs):
+        groups = find_duplicate_folders([str(r) for r in roots or (self.root,)], **kwargs)
+        return [[p.relative_to(self.root).as_posix() for p in g.paths] for g in groups]
+
+    def test_root_level_folder_matches_a_nested_one(self):
+        self.tree("Photos", "aaa/deep/er/Pictures")
+        write(self.root, "aaa/other.txt", b"other")
+        # shallowest first, and the shared "sub" folders are not repeated
+        self.assertEqual(self.find(), [["Photos", "aaa/deep/er/Pictures"]])
+
+    def test_any_difference_means_no_match(self):
+        self.tree("one")
+        for name, data in (("extra.txt", b""), ("a.txt", b"ALPHA"), ("a.txt", b"longer than before")):
+            with self.subTest(name=name, data=data):
+                self.tree("x/two")
+                changed = write(self.root, f"x/two/{name}", data)
+                self.assertEqual(self.find(), [["one/sub", "x/two/sub"]])
+                changed.unlink()
+
+    def test_renamed_file_or_empty_subfolder_means_no_match(self):
+        self.tree("one", files=[("a", b"same")])
+        self.tree("two", files=[("b", b"same")])
+        self.tree("three", files=[("a", b"same")])
+        (self.root / "three" / "empty").mkdir()
+        self.assertEqual(self.find(), [])
+
+    def test_folder_with_a_copy_of_itself_inside(self):
+        for inner in ("Photos/Photos", "Photos/old/2020/Photos"):
+            with self.subTest(inner=inner), tempfile.TemporaryDirectory() as tmp:
+                self.root = Path(tmp)
+                self.tree("Photos", inner)
+                group, = find_duplicate_folders([tmp])
+                self.assertEqual(group.paths[0], self.root / "Photos")
+                self.assertEqual(len(group.paths), 2)
+                self.assertEqual(group.outer, (self.root / "Photos",))
+                self.assertEqual((group.size, group.files, group.wasted), (9, 2, 9))
+
+    def test_several_levels_of_self_nesting(self):
+        self.tree("P", "P/P", "P/P/P")
+        self.assertEqual(self.find(), [["P", "P/P", "P/P/P"]])
+
+    def test_scanned_folder_itself_can_match(self):
+        self.tree("one", "two", "one/copy")
+        self.assertEqual(self.find(self.root / "one"), [["one", "one/copy"]])
+        self.assertEqual(self.find(self.root / "two", self.root / "one" / "copy"), [["two", "one/copy"]])
+
+    def test_overlapping_folders_are_scanned_once(self):
+        self.tree("one", "x/two")
+        self.assertEqual(self.find(self.root / "one", self.root), [["one", "x/two"]])
+        self.assertEqual(self.find(self.root / "one", self.root / "one"), [])
+
+    def test_repeats_inside_a_copy_are_reported_once_and_not_double_counted(self):
+        for top in ("A", "B"):
+            self.tree(f"{top}/s", f"{top}/t")
+        groups = find_duplicate_folders([str(self.root)])
+        self.assertEqual(self.find(), [["A", "B"], ["A/s", "A/t"]])
+        self.assertEqual(sum(g.wasted for g in groups), 27)
+
+    def test_min_size_is_the_folder_total(self):
+        self.tree("one", "two")
+        self.assertEqual(self.find(min_size=9), [["one", "two"]])
+        self.assertEqual(self.find(min_size=10), [])
+
+    def test_exclude(self):
+        self.tree("one", "two")
+        write(self.root, "one/.DS_Store", b"x")
+        self.assertEqual(self.find(exclude=[".DS_Store"]), [["one", "two"]])
+
+    def test_unreadable_file_means_no_match(self):
+        self.tree("one", "two", files=[("a", b"same")])
+        with mock.patch("dupefind.folders._hash", side_effect=PermissionError):
+            self.assertEqual(self.find(), [])
+
+    def test_hard_linked_folders_are_not_reported(self):
+        self.tree("one", files=[("a", b"data")])
+        (self.root / "two").mkdir()
+        try:
+            os.link(self.root / "one/a", self.root / "two/a")
+        except (OSError, NotImplementedError):
+            self.skipTest("hard links not supported")
+        self.assertEqual(self.find(), [])
+
+    def test_symlinks_are_compared_not_followed(self):
+        self.tree("one", "two")
+        try:
+            os.symlink("sub", self.root / "one/link", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks not supported")
+        self.assertEqual(self.find(), [["one/sub", "two/sub"]])
+        os.symlink("sub", self.root / "two/link", target_is_directory=True)
+        self.assertEqual(self.find(), [["one", "two"]])
+
+    def test_only_lookalike_folders_are_read(self):
+        self.tree("one", files=[("a", b"same")])
+        self.tree("two", files=[("b", b"same")])
+        with mock.patch("dupefind.folders._hash") as hashed:
+            self.find()
+        hashed.assert_not_called()
+
+    def test_command_line(self):
+        self.tree("Photos", "Photos/Photos")
+        code, out, _ = self.run_main(self.root, "--folders", "--check")
+        self.assertEqual(code, 1)
+        self.assertIn("2 identical folders, 2 files, 9 B each (9 B wasted)", out)
+        self.assertIn("(has a copy of itself nested inside)", out)
+        self.assertIn("Duplicate folders  1 group (1 extra copy)", out)
+        self.assertNotIn("--delete", out)
+        _, out, _ = self.run_main(self.root, "--folders", "--json")
+        group, = json.loads(out)["groups"]
+        self.assertEqual(group["contains_nested_copy"], [str(self.root / "Photos")])
+        self.assertEqual(group["files"], 2)
+
+    def test_conflicts_and_nothing_found(self):
+        self.assertEqual(self.run_main(self.root, "--folders", "--delete")[0], 2)
+        self.assertEqual(self.run_main("--undo", "--folders")[0], 2)
+        self.assertIn("No duplicate folders found.", self.run_main(self.root, "--folders")[1])
 
 
 class SystemBackendLogicTests(TrashTestBase):
